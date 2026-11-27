@@ -6,6 +6,8 @@ Unit tests for HooksPromptSubmitHandler.
 
 BDD scenarios:
     - Handler returns combined context JSON (context-monitor tag + quality reinforcement)
+    - Handler prints that context as hookSpecificOutput.additionalContext, next to
+      hookEventName, the only JSON field where Claude Code reads it
     - Handler is fail-open: step failure logs to stderr and exits 0 with valid JSON
     - Handler returns valid JSON even when ContextFillEstimator fails
     - Handler returns valid JSON even when PromptReinforcementEngine fails
@@ -16,11 +18,13 @@ References:
     - EN-006: jerry hooks CLI Command Namespace
     - ST-002: AE-006 graduated sub-rules
     - PROJ-004: Context Resilience
+    - GitHub #327: a top-level additionalContext is dropped by Claude Code
 """
 
 from __future__ import annotations
 
 import json
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -103,6 +107,40 @@ def handler(
 
 
 # =============================================================================
+# Helpers
+# =============================================================================
+
+
+def hook_specific_output(printed: str) -> dict[str, Any]:
+    """Parse what the handler printed and return its ``hookSpecificOutput`` object.
+
+    Claude Code reads a hook's added context only from
+    ``hookSpecificOutput.additionalContext``, next to ``hookEventName``, and drops a
+    top-level ``additionalContext`` key (GitHub #327). Output in that flat form fails
+    here with that reason instead of a ``KeyError``.
+
+    Args:
+        printed: What the handler printed to stdout.
+
+    Returns:
+        The ``hookSpecificOutput`` object, after its ``hookEventName`` was checked.
+    """
+    result = json.loads(printed)
+    assert "additionalContext" not in result, (
+        "additionalContext must sit under hookSpecificOutput, not at the top level; "
+        f"Claude Code drops the top-level key. Top-level keys: {sorted(result)}"
+    )
+    assert "hookSpecificOutput" in result, (
+        f"Output has no hookSpecificOutput object. Top-level keys: {sorted(result)}"
+    )
+    hook_specific: dict[str, Any] = result["hookSpecificOutput"]
+    assert hook_specific.get("hookEventName") == "UserPromptSubmit", (
+        f"hookEventName must be 'UserPromptSubmit', got {hook_specific.get('hookEventName')!r}"
+    )
+    return hook_specific
+
+
+# =============================================================================
 # Tests
 # =============================================================================
 
@@ -129,7 +167,11 @@ class TestHooksPromptSubmitHandlerReturnsJson:
         assert exit_code == 0
         captured = capsys.readouterr()
         result = json.loads(captured.out)
-        assert "additionalContext" in result
+        # Claude Code reads added context only from hookSpecificOutput.additionalContext,
+        # next to hookEventName (GitHub #327); a top-level additionalContext is dropped.
+        assert "additionalContext" not in result
+        assert result["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+        assert "additionalContext" in result["hookSpecificOutput"]
 
     def test_handle_includes_context_monitor_tag(
         self,
@@ -147,8 +189,8 @@ class TestHooksPromptSubmitHandlerReturnsJson:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "<context-monitor>" in result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        assert "<context-monitor>" in hook_specific["additionalContext"]
 
     def test_handle_includes_quality_reinforcement(
         self,
@@ -166,8 +208,8 @@ class TestHooksPromptSubmitHandlerReturnsJson:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "Quality" in result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        assert "Quality" in hook_specific["additionalContext"]
 
     def test_handle_calls_estimator_with_transcript_path(
         self,
@@ -211,8 +253,8 @@ class TestHooksPromptSubmitHandlerFailOpen:
 
         assert exit_code == 0
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "additionalContext" in result
+        hook_specific = hook_specific_output(captured.out)
+        assert "additionalContext" in hook_specific
 
     def test_reinforcement_failure_returns_valid_json(
         self,
@@ -235,8 +277,8 @@ class TestHooksPromptSubmitHandlerFailOpen:
 
         assert exit_code == 0
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "additionalContext" in result
+        hook_specific = hook_specific_output(captured.out)
+        assert "additionalContext" in hook_specific
 
     def test_invalid_json_input_returns_valid_json(
         self,
@@ -248,8 +290,8 @@ class TestHooksPromptSubmitHandlerFailOpen:
 
         assert exit_code == 0
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "additionalContext" in result
+        hook_specific = hook_specific_output(captured.out)
+        assert "additionalContext" in hook_specific
 
     def test_none_stdin_returns_valid_json(
         self,
@@ -261,8 +303,8 @@ class TestHooksPromptSubmitHandlerFailOpen:
 
         assert exit_code == 0
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "additionalContext" in result
+        hook_specific = hook_specific_output(captured.out)
+        assert "additionalContext" in hook_specific
 
     def test_failure_logs_to_stderr(
         self,
@@ -366,8 +408,8 @@ class TestAE006cAutoCheckpoint:
 
         assert exit_code == 0
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "additionalContext" in result
+        hook_specific = hook_specific_output(captured.out)
+        assert "additionalContext" in hook_specific
 
 
 class TestAE006dEmergencyWarning:
@@ -407,11 +449,11 @@ class TestAE006dEmergencyWarning:
         )
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "<context-escalation>" in result["additionalContext"]
-        assert "EMERGENCY" in result["additionalContext"]
-        assert "/compact" in result["additionalContext"]
-        assert "/clear" in result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        assert "<context-escalation>" in hook_specific["additionalContext"]
+        assert "EMERGENCY" in hook_specific["additionalContext"]
+        assert "/compact" in hook_specific["additionalContext"]
+        assert "/clear" in hook_specific["additionalContext"]
 
     def test_critical_tier_does_not_include_emergency_warning(
         self,
@@ -441,12 +483,12 @@ class TestAE006dEmergencyWarning:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
+        hook_specific = hook_specific_output(captured.out)
         # CRITICAL gets escalation but NOT /clear (that's EMERGENCY only)
-        assert "<context-escalation>" in result["additionalContext"]
-        assert "CRITICAL" in result["additionalContext"]
-        assert "/compact" in result["additionalContext"]
-        assert "/clear" not in result["additionalContext"]
+        assert "<context-escalation>" in hook_specific["additionalContext"]
+        assert "CRITICAL" in hook_specific["additionalContext"]
+        assert "/compact" in hook_specific["additionalContext"]
+        assert "/clear" not in hook_specific["additionalContext"]
 
 
 # =============================================================================
@@ -484,10 +526,10 @@ class TestGraduatedEscalation:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "<context-escalation>" in result["additionalContext"]
-        assert "WARNING" in result["additionalContext"]
-        assert "Consider checkpointing" in result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        assert "<context-escalation>" in hook_specific["additionalContext"]
+        assert "WARNING" in hook_specific["additionalContext"]
+        assert "Consider checkpointing" in hook_specific["additionalContext"]
 
     def test_critical_tier_from_state_injects_escalation(
         self,
@@ -516,11 +558,11 @@ class TestGraduatedEscalation:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "<context-escalation>" in result["additionalContext"]
-        assert "CRITICAL" in result["additionalContext"]
-        assert "Checkpoint now" in result["additionalContext"]
-        assert "/compact" in result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        assert "<context-escalation>" in hook_specific["additionalContext"]
+        assert "CRITICAL" in hook_specific["additionalContext"]
+        assert "Checkpoint now" in hook_specific["additionalContext"]
+        assert "/compact" in hook_specific["additionalContext"]
 
     def test_emergency_tier_from_state_injects_escalation(
         self,
@@ -549,11 +591,11 @@ class TestGraduatedEscalation:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "<context-escalation>" in result["additionalContext"]
-        assert "EMERGENCY" in result["additionalContext"]
-        assert "/compact" in result["additionalContext"]
-        assert "/clear" in result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        assert "<context-escalation>" in hook_specific["additionalContext"]
+        assert "EMERGENCY" in hook_specific["additionalContext"]
+        assert "/compact" in hook_specific["additionalContext"]
+        assert "/clear" in hook_specific["additionalContext"]
 
     def test_nominal_tier_no_escalation(
         self,
@@ -582,8 +624,8 @@ class TestGraduatedEscalation:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "<context-escalation>" not in result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        assert "<context-escalation>" not in hook_specific["additionalContext"]
 
     def test_no_state_store_no_escalation_at_nominal(
         self,
@@ -595,8 +637,8 @@ class TestGraduatedEscalation:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "<context-escalation>" not in result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        assert "<context-escalation>" not in hook_specific["additionalContext"]
 
     def test_state_store_failure_is_fail_open(
         self,
@@ -621,8 +663,8 @@ class TestGraduatedEscalation:
 
         assert exit_code == 0
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "additionalContext" in result
+        hook_specific = hook_specific_output(captured.out)
+        assert "additionalContext" in hook_specific
 
     def test_state_tier_upgrades_transcript_tier_for_checkpoint(
         self,
@@ -665,9 +707,9 @@ class TestGraduatedEscalation:
         mock_checkpoint_service.create_checkpoint.assert_called_once()
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "<context-escalation>" in result["additionalContext"]
-        assert "CRITICAL" in result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        assert "<context-escalation>" in hook_specific["additionalContext"]
+        assert "CRITICAL" in hook_specific["additionalContext"]
 
     def test_state_none_uses_transcript_tier_only(
         self,
@@ -702,8 +744,8 @@ class TestGraduatedEscalation:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "<context-escalation>" in result["additionalContext"]
-        assert "WARNING" in result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        assert "<context-escalation>" in hook_specific["additionalContext"]
+        assert "WARNING" in hook_specific["additionalContext"]
         # No checkpoint at WARNING (only CRITICAL/EMERGENCY)
         mock_checkpoint_service.create_checkpoint.assert_not_called()

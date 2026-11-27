@@ -5,9 +5,18 @@
 HooksPromptSubmitHandler - CLI handler for the UserPromptSubmit hook.
 
 Reads Claude Code ``UserPromptSubmit`` JSON from stdin, invokes the
-ContextFillEstimator and PromptReinforcementEngine, and returns a JSON
-response with ``additionalContext`` combining the context-monitor tag,
-graduated escalation, and quality reinforcement preamble.
+ContextFillEstimator and PromptReinforcementEngine, and prints a JSON
+response whose ``hookSpecificOutput.additionalContext`` combines the
+context-monitor tag, graduated escalation, and quality reinforcement
+preamble.
+
+Output Format:
+    ``{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+    "additionalContext": "<text>"}}``. In a hook's JSON output, Claude Code
+    reads added context only from ``hookSpecificOutput.additionalContext``,
+    next to ``hookEventName``, and drops a top-level ``additionalContext``
+    key (GitHub #327). ``schemas/hooks/user-prompt-submit-output.schema.json``
+    describes this shape.
 
 Design Principles:
     - **Fail-open everywhere**: Each step is wrapped in try/except.
@@ -74,7 +83,8 @@ class HooksPromptSubmitHandler:
     """CLI handler for the Claude Code UserPromptSubmit hook.
 
     Combines context fill estimation, graduated escalation, and
-    quality reinforcement into a single ``additionalContext`` payload.
+    quality reinforcement into a single ``hookSpecificOutput.additionalContext``
+    payload.
 
     Each processing step is fail-open: failures log to stderr and
     processing continues with an empty contribution from the failed step.
@@ -129,6 +139,10 @@ class HooksPromptSubmitHandler:
             5. Auto-checkpoint at CRITICAL/EMERGENCY (AE-006c/d)
             6. Graduated escalation at WARNING+ (ST-006)
             7. Quality reinforcement (L2)
+
+        The context text is printed as ``hookSpecificOutput.additionalContext``
+        with ``hookEventName`` set to ``UserPromptSubmit``, the only field of
+        a hook's JSON output where Claude Code reads added context.
 
         All steps are fail-open. Always returns 0.
 
@@ -189,9 +203,16 @@ class HooksPromptSubmitHandler:
                 file=sys.stderr,
             )
 
-        # Assemble and emit response
+        # Assemble and emit response. In a hook's JSON output, Claude Code reads
+        # added context only from hookSpecificOutput.additionalContext, next to
+        # hookEventName; it drops a top-level additionalContext key (GitHub #327).
         additional_context = "\n\n".join(context_parts)
-        response: dict[str, Any] = {"additionalContext": additional_context}
+        response: dict[str, Any] = {
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": additional_context,
+            }
+        }
         print(json.dumps(response))
 
         return 0

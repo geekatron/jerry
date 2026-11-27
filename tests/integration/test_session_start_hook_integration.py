@@ -6,7 +6,9 @@ Integration tests for session-start hook quality context injection.
 
 Verifies that the SessionStart hook (via jerry hooks session-start CLI)
 correctly integrates the quality framework preamble into its output
-without breaking existing project context functionality.
+without breaking existing project context functionality. The context sits
+under hookSpecificOutput.additionalContext, next to hookEventName, the only
+JSON field where Claude Code reads it (GitHub #327).
 
 Test naming follows BDD convention:
     test_{scenario}_when_{condition}_then_{expected}
@@ -23,6 +25,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -54,6 +57,35 @@ def run_hook(env_overrides: dict[str, str] | None = None) -> subprocess.Complete
     )
 
 
+def hook_specific_output(stdout: str) -> dict[str, Any]:
+    """Parse the hook's stdout and return its ``hookSpecificOutput`` object.
+
+    Claude Code reads a hook's added context only from
+    ``hookSpecificOutput.additionalContext``, next to ``hookEventName``, and drops a
+    top-level ``additionalContext`` key (GitHub #327). Output in that flat form fails
+    here with that reason instead of a ``KeyError``.
+
+    Args:
+        stdout: The hook's stdout.
+
+    Returns:
+        The ``hookSpecificOutput`` object, after its ``hookEventName`` was checked.
+    """
+    data = json.loads(stdout.strip())
+    assert "additionalContext" not in data, (
+        "additionalContext must sit under hookSpecificOutput, not at the top level; "
+        f"Claude Code drops the top-level key. Top-level keys: {sorted(data)}"
+    )
+    assert "hookSpecificOutput" in data, (
+        f"Output has no hookSpecificOutput object. Top-level keys: {sorted(data)}"
+    )
+    hook_specific: dict[str, Any] = data["hookSpecificOutput"]
+    assert hook_specific.get("hookEventName") == "SessionStart", (
+        f"hookEventName must be 'SessionStart', got {hook_specific.get('hookEventName')!r}"
+    )
+    return hook_specific
+
+
 @pytest.mark.subprocess
 class TestHookOutputFormat:
     """Tests for hook JSON output structure and quality context."""
@@ -70,15 +102,19 @@ class TestHookOutputFormat:
         assert output, "Hook produced no output"
 
         data = json.loads(output)
-        assert "additionalContext" in data
+        # Claude Code reads added context only from hookSpecificOutput.additionalContext,
+        # next to hookEventName (GitHub #327); a top-level additionalContext is dropped.
+        assert "additionalContext" not in data
+        assert data["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+        assert "additionalContext" in data["hookSpecificOutput"]
 
     def test_hook_output_when_executed_then_contains_quality_context(self) -> None:
         """Hook output includes quality reinforcement content."""
         result = run_hook()
 
         assert result.returncode == 0
-        data = json.loads(result.stdout.strip())
-        additional = data["additionalContext"]
+        hook_specific = hook_specific_output(result.stdout)
+        additional = hook_specific["additionalContext"]
 
         # Quality reinforcement should contain constitutional principles
         assert "P-003" in additional or "P-020" in additional, (
@@ -90,8 +126,8 @@ class TestHookOutputFormat:
         result = run_hook()
 
         assert result.returncode == 0
-        data = json.loads(result.stdout.strip())
-        additional = data["additionalContext"]
+        hook_specific = hook_specific_output(result.stdout)
+        additional = hook_specific["additionalContext"]
 
         # Must contain project context tags
         has_project_info = "<project-context>" in additional or "<jerry-project>" in additional
@@ -104,8 +140,8 @@ class TestHookOutputFormat:
         result = run_hook()
 
         assert result.returncode == 0
-        data = json.loads(result.stdout.strip())
-        additional = data["additionalContext"]
+        hook_specific = hook_specific_output(result.stdout)
+        additional = hook_specific["additionalContext"]
 
         # If both are present, quality reinforcement should come after project
         if "P-003" in additional and "<project-context>" in additional:

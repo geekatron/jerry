@@ -6,6 +6,8 @@ Unit tests for HooksSessionStartHandler.
 
 BDD scenarios:
     - Handler returns project + quality + resumption context JSON
+    - Handler prints that context as hookSpecificOutput.additionalContext, next to
+      hookEventName, the only JSON field where Claude Code reads it
     - Handler is fail-open: step failure logs to stderr and exits 0 with valid JSON
     - Handler returns valid JSON even when checkpoint retrieval fails
     - Handler returns valid JSON even when project context query fails
@@ -13,12 +15,14 @@ BDD scenarios:
 References:
     - EN-006: jerry hooks CLI Command Namespace
     - PROJ-004: Context Resilience
+    - GitHub #327: a top-level additionalContext is dropped by Claude Code
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -104,6 +108,40 @@ def handler(
 
 
 # =============================================================================
+# Helpers
+# =============================================================================
+
+
+def hook_specific_output(printed: str) -> dict[str, Any]:
+    """Parse what the handler printed and return its ``hookSpecificOutput`` object.
+
+    Claude Code reads a hook's added context only from
+    ``hookSpecificOutput.additionalContext``, next to ``hookEventName``, and drops a
+    top-level ``additionalContext`` key (GitHub #327). Output in that flat form fails
+    here with that reason instead of a ``KeyError``.
+
+    Args:
+        printed: What the handler printed to stdout.
+
+    Returns:
+        The ``hookSpecificOutput`` object, after its ``hookEventName`` was checked.
+    """
+    result = json.loads(printed)
+    assert "additionalContext" not in result, (
+        "additionalContext must sit under hookSpecificOutput, not at the top level; "
+        f"Claude Code drops the top-level key. Top-level keys: {sorted(result)}"
+    )
+    assert "hookSpecificOutput" in result, (
+        f"Output has no hookSpecificOutput object. Top-level keys: {sorted(result)}"
+    )
+    hook_specific: dict[str, Any] = result["hookSpecificOutput"]
+    assert hook_specific.get("hookEventName") == "SessionStart", (
+        f"hookEventName must be 'SessionStart', got {hook_specific.get('hookEventName')!r}"
+    )
+    return hook_specific
+
+
+# =============================================================================
 # Tests
 # =============================================================================
 
@@ -129,7 +167,11 @@ class TestHooksSessionStartHandlerReturnsContext:
         assert exit_code == 0
         captured = capsys.readouterr()
         result = json.loads(captured.out)
-        assert "additionalContext" in result
+        # Claude Code reads added context only from hookSpecificOutput.additionalContext,
+        # next to hookEventName (GitHub #327); a top-level additionalContext is dropped.
+        assert "additionalContext" not in result
+        assert result["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+        assert "additionalContext" in result["hookSpecificOutput"]
 
     def test_handle_includes_project_tag(
         self,
@@ -142,8 +184,8 @@ class TestHooksSessionStartHandlerReturnsContext:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert result["additionalContext"] is not None
+        hook_specific = hook_specific_output(captured.out)
+        assert "<project-context>" in hook_specific["additionalContext"]
 
     def test_handle_includes_quality_reinforcement(
         self,
@@ -156,8 +198,8 @@ class TestHooksSessionStartHandlerReturnsContext:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "Quality" in result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        assert "Quality" in hook_specific["additionalContext"]
 
     def test_handle_with_checkpoint_includes_resumption_context(
         self,
@@ -197,8 +239,8 @@ class TestHooksSessionStartHandlerReturnsContext:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "<resumption-context>" in result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        assert "<resumption-context>" in hook_specific["additionalContext"]
 
 
 class TestHooksSessionStartHandlerFailOpen:
@@ -229,8 +271,8 @@ class TestHooksSessionStartHandlerFailOpen:
 
         assert exit_code == 0
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "additionalContext" in result
+        hook_specific = hook_specific_output(captured.out)
+        assert "additionalContext" in hook_specific
 
     def test_checkpoint_failure_returns_valid_json(
         self,
@@ -257,8 +299,8 @@ class TestHooksSessionStartHandlerFailOpen:
 
         assert exit_code == 0
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "additionalContext" in result
+        hook_specific = hook_specific_output(captured.out)
+        assert "additionalContext" in hook_specific
 
     def test_invalid_json_input_returns_valid_json(
         self,
@@ -270,8 +312,8 @@ class TestHooksSessionStartHandlerFailOpen:
 
         assert exit_code == 0
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "additionalContext" in result
+        hook_specific = hook_specific_output(captured.out)
+        assert "additionalContext" in hook_specific
 
     # =============================================================================
     # BDD Scenario: TASK-002 WORKTRACKER.md auto-injection
@@ -287,15 +329,16 @@ class TestHooksSessionStartHandlerFailOpen:
 
         assert exit_code == 0
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "additionalContext" in result
+        hook_specific = hook_specific_output(captured.out)
+        assert "additionalContext" in hook_specific
 
 
 class TestWorktrackerAutoInjection:
-    """Scenario: Handler injects WORKTRACKER.md into additionalContext.
+    """Scenario: Handler injects WORKTRACKER.md into hookSpecificOutput.additionalContext.
 
     TASK-002: When WORKTRACKER.md exists for the active project, its content
-    is included in the additionalContext wrapped in <worktracker> XML tags.
+    is included in the hookSpecificOutput.additionalContext wrapped in
+    <worktracker> XML tags.
     """
 
     def test_worktracker_injected_when_present(
@@ -331,10 +374,10 @@ class TestWorktrackerAutoInjection:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "<worktracker>" in result["additionalContext"]
-        assert "EN-008: pending" in result["additionalContext"]
-        assert "</worktracker>" in result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        assert "<worktracker>" in hook_specific["additionalContext"]
+        assert "EN-008: pending" in hook_specific["additionalContext"]
+        assert "</worktracker>" in hook_specific["additionalContext"]
 
     def test_worktracker_not_injected_without_jerry_project(
         self,
@@ -361,8 +404,8 @@ class TestWorktrackerAutoInjection:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "<worktracker>" not in result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        assert "<worktracker>" not in hook_specific["additionalContext"]
 
     def test_worktracker_not_injected_when_file_missing(
         self,
@@ -391,8 +434,8 @@ class TestWorktrackerAutoInjection:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "<worktracker>" not in result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        assert "<worktracker>" not in hook_specific["additionalContext"]
 
     def test_worktracker_truncated_when_large(
         self,
@@ -427,9 +470,9 @@ class TestWorktrackerAutoInjection:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "<worktracker>" in result["additionalContext"]
-        assert "... (truncated)" in result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        assert "<worktracker>" in hook_specific["additionalContext"]
+        assert "... (truncated)" in hook_specific["additionalContext"]
 
     def test_worktracker_empty_file_not_injected(
         self,
@@ -462,8 +505,8 @@ class TestWorktrackerAutoInjection:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "<worktracker>" not in result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        assert "<worktracker>" not in hook_specific["additionalContext"]
 
     def test_worktracker_fail_open_on_read_error(
         self,
@@ -498,8 +541,8 @@ class TestWorktrackerAutoInjection:
 
         assert exit_code == 0
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "additionalContext" in result
+        hook_specific = hook_specific_output(captured.out)
+        assert "additionalContext" in hook_specific
 
     def test_worktracker_xml_special_chars_escaped(
         self,
@@ -532,8 +575,8 @@ class TestWorktrackerAutoInjection:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        ctx = result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        ctx = hook_specific["additionalContext"]
         assert "<worktracker>" in ctx
         assert "&lt;" in ctx
         assert "&amp;" in ctx
@@ -594,8 +637,8 @@ class TestCompactionDetection:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        ctx = result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        ctx = hook_specific["additionalContext"]
         assert "<compaction-notice>" in ctx
         assert "CRITICAL" in ctx
         assert "160000" in ctx
@@ -630,8 +673,8 @@ class TestCompactionDetection:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        ctx = result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        ctx = hook_specific["additionalContext"]
         assert "<session-reset>" in ctx
         assert "WARNING" in ctx
         assert "New session started" in ctx
@@ -662,8 +705,8 @@ class TestCompactionDetection:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        ctx = result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        ctx = hook_specific["additionalContext"]
         assert "<compaction-notice>" not in ctx
         assert "<session-reset>" not in ctx
 
@@ -678,8 +721,8 @@ class TestCompactionDetection:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        ctx = result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        ctx = hook_specific["additionalContext"]
         assert "<compaction-notice>" not in ctx
         assert "<session-reset>" not in ctx
 
@@ -710,8 +753,8 @@ class TestCompactionDetection:
 
         assert exit_code == 0
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        assert "additionalContext" in result
+        hook_specific = hook_specific_output(captured.out)
+        assert "additionalContext" in hook_specific
         assert "State read failed" in captured.err
 
     def test_no_session_id_in_hook_input_no_notice(
@@ -740,8 +783,8 @@ class TestCompactionDetection:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        ctx = result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        ctx = hook_specific["additionalContext"]
         assert "<compaction-notice>" not in ctx
         assert "<session-reset>" not in ctx
 
@@ -771,7 +814,7 @@ class TestCompactionDetection:
         handler.handle(hook_input)
 
         captured = capsys.readouterr()
-        result = json.loads(captured.out)
-        ctx = result["additionalContext"]
+        hook_specific = hook_specific_output(captured.out)
+        ctx = hook_specific["additionalContext"]
         assert "<compaction-notice>" not in ctx
         assert "<session-reset>" not in ctx

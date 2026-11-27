@@ -5,7 +5,9 @@
 Integration tests for UserPromptSubmit hook with L2 reinforcement.
 
 Tests the full hook pipeline by running jerry --json hooks prompt-submit
-as a subprocess, simulating the Claude Code hook protocol.
+as a subprocess, simulating the Claude Code hook protocol. The context sits
+under hookSpecificOutput.additionalContext, next to hookEventName, the only
+JSON field where Claude Code reads it (GitHub #327).
 
 References:
     - EN-006: jerry hooks CLI Command Namespace
@@ -21,6 +23,7 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -61,6 +64,35 @@ def run_hook(input_data: str | None = None) -> tuple[int, dict | None, str]:
     return result.returncode, stdout_json, result.stderr
 
 
+def hook_specific_output(stdout_json: dict[str, Any] | None) -> dict[str, Any]:
+    """Return the ``hookSpecificOutput`` object of the parsed prompt-submit output.
+
+    Claude Code reads a hook's added context only from
+    ``hookSpecificOutput.additionalContext``, next to ``hookEventName``, and drops a
+    top-level ``additionalContext`` key (GitHub #327). Output in that flat form fails
+    here with that reason instead of a ``KeyError``.
+
+    Args:
+        stdout_json: The hook's stdout, parsed, as ``run_hook`` returns it.
+
+    Returns:
+        The ``hookSpecificOutput`` object, after its ``hookEventName`` was checked.
+    """
+    assert stdout_json is not None, "Hook produced no JSON output"
+    assert "additionalContext" not in stdout_json, (
+        "additionalContext must sit under hookSpecificOutput, not at the top level; "
+        f"Claude Code drops the top-level key. Top-level keys: {sorted(stdout_json)}"
+    )
+    assert "hookSpecificOutput" in stdout_json, (
+        f"Output has no hookSpecificOutput object. Top-level keys: {sorted(stdout_json)}"
+    )
+    hook_specific: dict[str, Any] = stdout_json["hookSpecificOutput"]
+    assert hook_specific.get("hookEventName") == "UserPromptSubmit", (
+        f"hookEventName must be 'UserPromptSubmit', got {hook_specific.get('hookEventName')!r}"
+    )
+    return hook_specific
+
+
 class TestUserPromptSubmitHookIntegration:
     """Integration tests for the UserPromptSubmit hook pipeline."""
 
@@ -70,8 +102,9 @@ class TestUserPromptSubmitHookIntegration:
 
         assert exit_code == 0
         assert stdout_json is not None
-        # New format: additionalContext at top level
-        additional_context = stdout_json.get("additionalContext", "")
+        # Context sits under hookSpecificOutput.additionalContext, next to hookEventName;
+        # Claude Code drops a top-level additionalContext (GitHub #327)
+        additional_context = hook_specific_output(stdout_json).get("additionalContext", "")
         # Should contain quality reinforcement content
         assert (
             "P-003" in additional_context or "P-020" in additional_context or additional_context
@@ -83,7 +116,7 @@ class TestUserPromptSubmitHookIntegration:
 
         assert exit_code == 0
         assert stdout_json is not None
-        additional_context = stdout_json.get("additionalContext", "")
+        additional_context = hook_specific_output(stdout_json).get("additionalContext", "")
         # Should contain L2-REINJECT quality reinforcement content (EN-002 format)
         assert "H-33" in additional_context or "AE-006" in additional_context, (
             f"Expected quality reinforcement. Got: {additional_context[:200]}..."

@@ -34,6 +34,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -71,6 +72,35 @@ def _run_hook(
     )
 
 
+def _hook_specific_output(data: dict[str, Any], event: str) -> dict[str, Any]:
+    """Return the ``hookSpecificOutput`` object of a parsed hook output.
+
+    Claude Code reads a hook's added context only from
+    ``hookSpecificOutput.additionalContext``, next to ``hookEventName``, and drops a
+    top-level ``additionalContext`` key (GitHub #327). Output in that flat form fails
+    here with that reason instead of a ``KeyError``.
+
+    Args:
+        data: The hook's stdout, parsed.
+        event: The hook event the output must name, for example ``SessionStart``.
+
+    Returns:
+        The ``hookSpecificOutput`` object, after its ``hookEventName`` was checked.
+    """
+    assert "additionalContext" not in data, (
+        "additionalContext must sit under hookSpecificOutput, not at the top level; "
+        f"Claude Code drops the top-level key. Top-level keys: {sorted(data)}"
+    )
+    assert "hookSpecificOutput" in data, (
+        f"Output has no hookSpecificOutput object. Top-level keys: {sorted(data)}"
+    )
+    hook_specific: dict[str, Any] = data["hookSpecificOutput"]
+    assert hook_specific.get("hookEventName") == event, (
+        f"hookEventName must be {event!r}, got {hook_specific.get('hookEventName')!r}"
+    )
+    return hook_specific
+
+
 # =============================================================================
 # Prompt-Submit Hook E2E
 # =============================================================================
@@ -87,7 +117,7 @@ class TestPromptSubmitHookE2E:
         result = _run_hook("prompt-submit")
         assert result.returncode == 0
         data = json.loads(result.stdout.strip())
-        assert "additionalContext" in data
+        assert "additionalContext" in _hook_specific_output(data, "UserPromptSubmit")
 
     def test_prompt_submit_with_transcript_includes_context_monitor(self, tmp_path: Path) -> None:
         """prompt-submit with transcript_path includes <context-monitor> XML tag."""
@@ -116,7 +146,7 @@ class TestPromptSubmitHookE2E:
         assert result.returncode == 0
 
         data = json.loads(result.stdout.strip())
-        additional = data.get("additionalContext", "")
+        additional = _hook_specific_output(data, "UserPromptSubmit").get("additionalContext", "")
         assert "<context-monitor>" in additional
         assert "<fill-percentage>" in additional
         assert "<tier>" in additional
@@ -141,7 +171,7 @@ class TestPromptSubmitHookE2E:
         result = _run_hook("prompt-submit", stdin_data=hook_input)
         assert result.returncode == 0
         data = json.loads(result.stdout.strip())
-        assert "additionalContext" in data
+        assert "additionalContext" in _hook_specific_output(data, "UserPromptSubmit")
 
     def test_prompt_submit_xml_contains_tier(self, tmp_path: Path) -> None:
         """prompt-submit XML output contains the correct tier for token count."""
@@ -160,7 +190,7 @@ class TestPromptSubmitHookE2E:
         result = _run_hook("prompt-submit", stdin_data=hook_input)
 
         data = json.loads(result.stdout.strip())
-        additional = data.get("additionalContext", "")
+        additional = _hook_specific_output(data, "UserPromptSubmit").get("additionalContext", "")
         assert "<tier>WARNING</tier>" in additional
 
     def test_prompt_submit_includes_quality_reinforcement(self) -> None:
@@ -168,7 +198,7 @@ class TestPromptSubmitHookE2E:
         result = _run_hook("prompt-submit")
         assert result.returncode == 0
         data = json.loads(result.stdout.strip())
-        additional = data.get("additionalContext", "")
+        additional = _hook_specific_output(data, "UserPromptSubmit").get("additionalContext", "")
         # Quality reinforcement injects L2-REINJECT content (EN-002 format)
         assert "H-33" in additional or "AE-006" in additional
 
@@ -189,7 +219,7 @@ class TestSessionStartHookE2E:
         result = _run_hook("session-start")
         assert result.returncode == 0
         data = json.loads(result.stdout.strip())
-        assert "additionalContext" in data
+        assert "additionalContext" in _hook_specific_output(data, "SessionStart")
 
     def test_session_start_includes_project_context(self) -> None:
         """session-start includes project context when JERRY_PROJECT is set."""
@@ -199,7 +229,7 @@ class TestSessionStartHookE2E:
         )
         assert result.returncode == 0
         data = json.loads(result.stdout.strip())
-        additional = data.get("additionalContext", "")
+        additional = _hook_specific_output(data, "SessionStart").get("additionalContext", "")
         assert "project" in additional.lower()
 
 
@@ -299,7 +329,8 @@ class TestCrossHookLifecycleE2E:
         result1 = _run_hook("prompt-submit", stdin_data=hook_input)
         assert result1.returncode == 0
         data1 = json.loads(result1.stdout.strip())
-        assert "<context-monitor>" in data1.get("additionalContext", "")
+        hook_specific1 = _hook_specific_output(data1, "UserPromptSubmit")
+        assert "<context-monitor>" in hook_specific1.get("additionalContext", "")
 
         # Step 2: pre-compact (triggered by compaction)
         compact_input = json.dumps(
@@ -316,7 +347,7 @@ class TestCrossHookLifecycleE2E:
         result3 = _run_hook("session-start")
         assert result3.returncode == 0
         data3 = json.loads(result3.stdout.strip())
-        assert "additionalContext" in data3
+        assert "additionalContext" in _hook_specific_output(data3, "SessionStart")
 
 
 # =============================================================================
