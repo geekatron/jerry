@@ -10,8 +10,15 @@ hook response format. The hook is invoked via the Jerry CLI:
 
 Expected Format (EN-006 architecture):
     {
-        "additionalContext": "..."  // Added to Claude's context
+        "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": "..."  // Added to Claude's context
+        }
     }
+
+Claude Code reads a hook's added context only from
+hookSpecificOutput.additionalContext, next to hookEventName. It drops a
+top-level additionalContext key (GitHub #327).
 
 Test Distribution per testing-standards.md:
     - Contract tests: 5% of total coverage
@@ -117,6 +124,38 @@ def parse_hook_output(stdout: str) -> dict[str, Any]:
     return json.loads(stdout.strip())
 
 
+def parse_hook_specific_output(stdout: str) -> dict[str, Any]:
+    """Parse hook output and return its ``hookSpecificOutput`` object.
+
+    Claude Code reads a hook's added context only from
+    ``hookSpecificOutput.additionalContext``, next to ``hookEventName``, and drops a
+    top-level ``additionalContext`` key (GitHub #327). Output in that flat form fails
+    here with that reason instead of a ``KeyError``.
+
+    Args:
+        stdout: The hook's stdout.
+
+    Returns:
+        The ``hookSpecificOutput`` object, after its ``hookEventName`` was checked.
+
+    Raises:
+        json.JSONDecodeError: If output is not valid JSON
+    """
+    data = parse_hook_output(stdout)
+    assert "additionalContext" not in data, (
+        "additionalContext must sit under hookSpecificOutput, not at the top level; "
+        f"Claude Code drops the top-level key.\nActual keys: {list(data.keys())}"
+    )
+    hook_specific = data.get("hookSpecificOutput")
+    assert isinstance(hook_specific, dict), (
+        f"Hook output must contain a 'hookSpecificOutput' object.\nActual keys: {list(data.keys())}"
+    )
+    assert hook_specific.get("hookEventName") == "SessionStart", (
+        f"hookEventName must be 'SessionStart', got {hook_specific.get('hookEventName')!r}"
+    )
+    return hook_specific
+
+
 # =============================================================================
 # T-020: Hook Output is Valid JSON
 # =============================================================================
@@ -169,29 +208,32 @@ class TestHookOutputValidJson:
 
 
 class TestAdditionalContext:
-    """Contract: additionalContext MUST be a string."""
+    """Contract: hookSpecificOutput.additionalContext MUST be a string."""
 
     def test_additional_context_is_string(
         self,
         project_root: Path,
     ) -> None:
-        """T-023: additionalContext is a string.
+        """T-023: hookSpecificOutput.additionalContext is a string.
 
-        Contract: The additionalContext MUST be a string
-        that will be added to Claude's context window.
+        Contract: The additionalContext MUST be a string that will be added to
+        Claude's context window, and it MUST sit under hookSpecificOutput, next
+        to hookEventName. Claude Code drops a top-level additionalContext
+        (GitHub #327).
         """
         # Act
         result = run_hook_cli(project_root)
 
         # Assert
-        data = parse_hook_output(result.stdout)
+        hook_specific = parse_hook_specific_output(result.stdout)
 
-        assert "additionalContext" in data, (
-            f"Hook output must contain 'additionalContext' field.\nActual keys: {list(data.keys())}"
+        assert "additionalContext" in hook_specific, (
+            "Hook output must contain 'hookSpecificOutput.additionalContext'.\n"
+            f"Actual keys: {list(hook_specific.keys())}"
         )
 
-        assert isinstance(data["additionalContext"], str), (
-            f"additionalContext must be a string, got: {type(data['additionalContext'])}"
+        assert isinstance(hook_specific["additionalContext"], str), (
+            f"additionalContext must be a string, got: {type(hook_specific['additionalContext'])}"
         )
 
     def test_additional_context_not_empty(
@@ -203,8 +245,8 @@ class TestAdditionalContext:
         result = run_hook_cli(project_root)
 
         # Assert
-        data = parse_hook_output(result.stdout)
-        additional_context = data.get("additionalContext", "")
+        hook_specific = parse_hook_specific_output(result.stdout)
+        additional_context = hook_specific.get("additionalContext", "")
 
         assert additional_context.strip(), "additionalContext must not be empty"
 
@@ -244,8 +286,8 @@ class TestXmlTagsInAdditionalContext:
         )
 
         # Assert
-        data = parse_hook_output(result.stdout)
-        additional_context = data.get("additionalContext", "")
+        hook_specific = parse_hook_specific_output(result.stdout)
+        additional_context = hook_specific.get("additionalContext", "")
 
         # At least one project-related tag should be present
         has_project_context = "<project-context>" in additional_context
@@ -270,8 +312,8 @@ class TestXmlTagsInAdditionalContext:
         result = run_hook_cli(project_root)
 
         # Assert
-        data = parse_hook_output(result.stdout)
-        additional_context = data.get("additionalContext", "")
+        hook_specific = parse_hook_specific_output(result.stdout)
+        additional_context = hook_specific.get("additionalContext", "")
 
         # If project-context is present, verify required fields
         if "<project-context>" in additional_context:
@@ -304,8 +346,8 @@ class TestQualityReinforcement:
         result = run_hook_cli(project_root)
 
         # Assert
-        data = parse_hook_output(result.stdout)
-        additional_context = data.get("additionalContext", "")
+        hook_specific = parse_hook_specific_output(result.stdout)
+        additional_context = hook_specific.get("additionalContext", "")
 
         # Quality reinforcement should contain constitutional principles
         assert "P-003" in additional_context or "P-020" in additional_context, (
@@ -352,8 +394,8 @@ class TestHookErrorHandling:
         assert result.returncode == 0, f"Hook should exit 0 even on errors\nstderr: {result.stderr}"
 
         try:
-            data = parse_hook_output(result.stdout)
-            assert "additionalContext" in data
+            hook_specific = parse_hook_specific_output(result.stdout)
+            assert "additionalContext" in hook_specific
         except json.JSONDecodeError:
             pytest.fail(
                 f"Hook output is not valid JSON even during error.\n"

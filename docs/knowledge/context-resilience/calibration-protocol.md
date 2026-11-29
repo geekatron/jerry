@@ -225,14 +225,14 @@ For each monitored session, collect:
 
 ### How to Collect
 
-**Method A (Primary):** Read fill% values from `<context-monitor>` tags in `additionalContext` of each hook event. These are logged to `~/.claude/projects/{project}/logs/` as part of the session transcript.
+**Method A (Primary):** Read fill% values from `<context-monitor>` tags in `hookSpecificOutput.additionalContext` of each hook event. These are logged to `~/.claude/projects/{project}/logs/` as part of the session transcript.
 
 **Method B (Secondary):** Read fill% deltas from the JSONL transcript directly using `JsonlTranscriptReader.read_latest_tokens()` at each step. Compute `token_count / 200,000`.
 
 **Practical collection steps:**
 
 1. After completing a monitored workflow, locate the JSONL transcript at `~/.claude/projects/{project}/{session_id}.jsonl`.
-2. Parse all `additionalContext` fields containing `<context-monitor>` blocks.
+2. Parse all `hook_additional_context` attachment records (the transcript's record of the context a hook added) containing `<context-monitor>` blocks.
 3. Extract `fill-percentage`, `tier`, and `token-count` from each block.
 4. Join with orchestration event log to identify which operation was in progress at each fill reading.
 5. Record in a table matching the Operation Cost Catalog format (min/typical/max for each operation type).

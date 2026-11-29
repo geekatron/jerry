@@ -27,6 +27,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -154,6 +155,36 @@ def run_userprompt_hook(
             pass
 
     return result.returncode, stdout_json, result.stderr
+
+
+def hook_specific_output(data: dict[str, Any] | None, event: str) -> dict[str, Any]:
+    """Return the ``hookSpecificOutput`` object of a parsed hook output.
+
+    Claude Code reads a hook's added context only from
+    ``hookSpecificOutput.additionalContext``, next to ``hookEventName``, and drops a
+    top-level ``additionalContext`` key (GitHub #327). Output in that flat form fails
+    here with that reason instead of a ``KeyError``.
+
+    Args:
+        data: The hook's stdout, parsed (None when the hook printed no JSON).
+        event: The hook event the output must name, for example ``SessionStart``.
+
+    Returns:
+        The ``hookSpecificOutput`` object, after its ``hookEventName`` was checked.
+    """
+    assert data is not None, "Hook produced no JSON output"
+    assert "additionalContext" not in data, (
+        "additionalContext must sit under hookSpecificOutput, not at the top level; "
+        f"Claude Code drops the top-level key. Top-level keys: {sorted(data)}"
+    )
+    assert "hookSpecificOutput" in data, (
+        f"Output has no hookSpecificOutput object. Top-level keys: {sorted(data)}"
+    )
+    hook_specific: dict[str, Any] = data["hookSpecificOutput"]
+    assert hook_specific.get("hookEventName") == event, (
+        f"hookEventName must be {event!r}, got {hook_specific.get('hookEventName')!r}"
+    )
+    return hook_specific
 
 
 # ===========================================================================
@@ -289,7 +320,7 @@ class TestHookEnforcementE2E:
         output = result.stdout.strip()
         assert output, "Hook produced no output"
         data = json.loads(output)
-        assert "additionalContext" in data
+        assert "additionalContext" in hook_specific_output(data, "SessionStart")
 
     @pytest.mark.subprocess
     def test_session_hook_when_executed_then_injects_quality_context_xml(
@@ -299,7 +330,7 @@ class TestHookEnforcementE2E:
         result = run_session_hook()
         assert result.returncode == 0
         data = json.loads(result.stdout.strip())
-        additional = data["additionalContext"]
+        additional = hook_specific_output(data, "SessionStart")["additionalContext"]
         assert "<quality-context>" in additional or "quality" in additional.lower()
 
     def test_userprompt_hook_when_executed_then_returns_valid_json(self) -> None:
@@ -315,7 +346,9 @@ class TestHookEnforcementE2E:
         exit_code, stdout_json, _ = run_userprompt_hook()
         assert exit_code == 0
         assert stdout_json is not None
-        additional = stdout_json.get("additionalContext", "")
+        additional = hook_specific_output(stdout_json, "UserPromptSubmit").get(
+            "additionalContext", ""
+        )
         assert "P-003" in additional or "P-020" in additional or additional
 
     @pytest.mark.subprocess
@@ -463,7 +496,7 @@ class TestSessionContextInjection:
         result = run_session_hook()
         assert result.returncode == 0
         data = json.loads(result.stdout.strip())
-        additional = data["additionalContext"]
+        additional = hook_specific_output(data, "SessionStart")["additionalContext"]
         assert "<quality-framework" in additional
 
     def test_session_output_when_executed_then_contains_quality_gate_section(
@@ -473,7 +506,7 @@ class TestSessionContextInjection:
         result = run_session_hook()
         assert result.returncode == 0
         data = json.loads(result.stdout.strip())
-        additional = data["additionalContext"]
+        additional = hook_specific_output(data, "SessionStart")["additionalContext"]
         assert "<quality-gate>" in additional
         assert "</quality-gate>" in additional
 
@@ -484,7 +517,7 @@ class TestSessionContextInjection:
         result = run_session_hook()
         assert result.returncode == 0
         data = json.loads(result.stdout.strip())
-        additional = data["additionalContext"]
+        additional = hook_specific_output(data, "SessionStart")["additionalContext"]
         assert "<adversarial-strategies>" in additional
         assert "</adversarial-strategies>" in additional
 
@@ -495,7 +528,7 @@ class TestSessionContextInjection:
         result = run_session_hook()
         assert result.returncode == 0
         data = json.loads(result.stdout.strip())
-        additional = data["additionalContext"]
+        additional = hook_specific_output(data, "SessionStart")["additionalContext"]
         assert "<decision-criticality>" in additional
         assert "</decision-criticality>" in additional
 
@@ -506,7 +539,7 @@ class TestSessionContextInjection:
         result = run_session_hook()
         assert result.returncode == 0
         data = json.loads(result.stdout.strip())
-        additional = data["additionalContext"]
+        additional = hook_specific_output(data, "SessionStart")["additionalContext"]
         assert "<constitutional-principles>" in additional
         assert "</constitutional-principles>" in additional
 
@@ -517,7 +550,7 @@ class TestSessionContextInjection:
         result = run_session_hook()
         assert result.returncode == 0
         data = json.loads(result.stdout.strip())
-        additional = data["additionalContext"]
+        additional = hook_specific_output(data, "SessionStart")["additionalContext"]
         assert "0.92" in additional, (
             "Quality gate in session output must reference the 0.92 threshold"
         )

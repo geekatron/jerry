@@ -6,8 +6,16 @@ HooksSessionStartHandler - CLI handler for the SessionStart hook.
 
 Reads Claude Code ``SessionStart`` JSON from stdin, invokes the project
 context query, quality reinforcement engine, resumption context
-generator, and WORKTRACKER.md injection, then returns a JSON response
-with ``additionalContext`` combining all four.
+generator, and WORKTRACKER.md injection, then prints a JSON response
+whose ``hookSpecificOutput.additionalContext`` combines all four.
+
+Output Format:
+    ``{"hookSpecificOutput": {"hookEventName": "SessionStart",
+    "additionalContext": "<text>"}}``. In a hook's JSON output, Claude Code
+    reads added context only from ``hookSpecificOutput.additionalContext``,
+    next to ``hookEventName``, and drops a top-level ``additionalContext``
+    key (GitHub #327). ``schemas/hooks/session-start-output.schema.json``
+    describes this shape.
 
 Design Principles:
     - **Fail-open everywhere**: Each step is wrapped in try/except.
@@ -59,7 +67,8 @@ class HooksSessionStartHandler:
     """CLI handler for the Claude Code SessionStart hook.
 
     Combines project context, quality reinforcement, and checkpoint
-    resumption context into a single ``additionalContext`` payload.
+    resumption context into a single ``hookSpecificOutput.additionalContext``
+    payload.
 
     Each processing step is fail-open: failures log to stderr and
     processing continues with an empty contribution from the failed step.
@@ -116,7 +125,10 @@ class HooksSessionStartHandler:
 
         Reads the hook input JSON, fetches project context, quality
         reinforcement, and resumption checkpoint data (all fail-open),
-        and prints the combined JSON response to stdout.
+        and prints the combined JSON response to stdout. The context text
+        is printed as ``hookSpecificOutput.additionalContext`` with
+        ``hookEventName`` set to ``SessionStart``, the only field of a
+        hook's JSON output where Claude Code reads added context.
 
         Args:
             stdin_json: The JSON payload from the Claude Code hook.
@@ -215,9 +227,16 @@ class HooksSessionStartHandler:
                 file=sys.stderr,
             )
 
-        # Assemble and emit response
+        # Assemble and emit response. In a hook's JSON output, Claude Code reads
+        # added context only from hookSpecificOutput.additionalContext, next to
+        # hookEventName; it drops a top-level additionalContext key (GitHub #327).
         additional_context = "\n\n".join(context_parts)
-        response: dict[str, Any] = {"additionalContext": additional_context}
+        response: dict[str, Any] = {
+            "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": additional_context,
+            }
+        }
         print(json.dumps(response))
 
         return 0
