@@ -616,7 +616,7 @@ wheels = [
 
 [[package]]
 name = "jerry"
-version = "0.31.12"
+version = "0.31.13"
 source = { editable = "." }
 dependencies = [
     { name = "filelock" },
