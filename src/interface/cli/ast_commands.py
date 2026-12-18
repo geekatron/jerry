@@ -315,6 +315,46 @@ def _read_file(
         return None, 2
 
 
+def _parse_document(source: str, file_path: str) -> JerryDocument | None:
+    """Parse markdown, reporting excessive nesting as a parse error.
+
+    Args:
+        source: Markdown source text.
+        file_path: Path shown in the error message.
+
+    Returns:
+        The parsed document, or None when the markup is nested too deeply.
+    """
+    try:
+        return JerryDocument.parse(source)
+    except RecursionError:
+        print(
+            f"Error: Markdown nesting in {file_path} is too deep to parse",
+            file=sys.stderr,
+        )
+        return None
+
+
+def _render_document(doc: JerryDocument, file_path: str) -> str | None:
+    """Render markdown, reporting excessive nesting as a parse error.
+
+    Args:
+        doc: Document to render.
+        file_path: Path shown in the error message.
+
+    Returns:
+        The rendered markdown, or None when the markup is nested too deeply.
+    """
+    try:
+        return doc.render()
+    except RecursionError:
+        print(
+            f"Error: Markdown nesting in {file_path} is too deep to render",
+            file=sys.stderr,
+        )
+        return None
+
+
 def ast_parse(
     file_path: str, json_output: bool = True, root: str | None = None, quiet: bool = False
 ) -> int:
@@ -332,13 +372,15 @@ def ast_parse(
             for this invocation (C6).
 
     Returns:
-        0 on success, 2 if the file cannot be read.
+        0 on success, 2 if the file cannot be read or parsed.
     """
     source, exit_code = _read_file(file_path, root, quiet)
     if source is None:
         return exit_code
 
-    doc = JerryDocument.parse(source)
+    doc = _parse_document(source, file_path)
+    if doc is None:
+        return 2
 
     output = {
         "file": file_path,
@@ -363,14 +405,18 @@ def ast_render(file_path: str, root: str | None = None, quiet: bool = False) -> 
             for this invocation (C6).
 
     Returns:
-        0 on success, 2 if the file cannot be read.
+        0 on success, 2 if the file cannot be read or parsed.
     """
     source, exit_code = _read_file(file_path, root, quiet)
     if source is None:
         return exit_code
 
-    doc = JerryDocument.parse(source)
-    rendered = doc.render()
+    doc = _parse_document(source, file_path)
+    if doc is None:
+        return 2
+    rendered = _render_document(doc, file_path)
+    if rendered is None:
+        return 2
     print(rendered, end="")
     return 0
 
@@ -413,13 +459,15 @@ def ast_validate(
 
     Returns:
         0 on success, 1 if schema violations are found, 2 if the file cannot
-        be read or the schema type is unknown.
+        be read or parsed, or the schema type is unknown.
     """
     source, exit_code = _read_file(file_path, root, quiet)
     if source is None:
         return exit_code
 
-    doc = JerryDocument.parse(source)
+    doc = _parse_document(source, file_path)
+    if doc is None:
+        return 2
     nav_result = validate_nav_table(doc)
 
     if schema is None:
@@ -524,7 +572,9 @@ def ast_query(
     if source is None:
         return exit_code
 
-    doc = JerryDocument.parse(source)
+    doc = _parse_document(source, file_path)
+    if doc is None:
+        return 2
     nodes = doc.query(selector)
 
     output = {
@@ -551,13 +601,15 @@ def ast_frontmatter(file_path: str, root: str | None = None, quiet: bool = False
             for this invocation (C6).
 
     Returns:
-        0 on success, 2 if the file cannot be read.
+        0 on success, 2 if the file cannot be read or parsed.
     """
     source, exit_code = _read_file(file_path, root, quiet)
     if source is None:
         return exit_code
 
-    doc = JerryDocument.parse(source)
+    doc = _parse_document(source, file_path)
+    if doc is None:
+        return 2
     fm = extract_frontmatter(doc)
     print(json.dumps(dict(fm.items()), indent=2))
     return 0
@@ -589,13 +641,15 @@ def ast_modify(
 
     Returns:
         0 on success, 1 if the key does not exist in frontmatter, 2 if the
-        file cannot be read.
+        file cannot be read or parsed.
     """
     source, exit_code = _read_file(file_path, root, quiet)
     if source is None:
         return exit_code
 
-    doc = JerryDocument.parse(source)
+    doc = _parse_document(source, file_path)
+    if doc is None:
+        return 2
     fm = extract_frontmatter(doc)
 
     try:
@@ -604,7 +658,9 @@ def ast_modify(
         print(f"Error: Key '{key}' not found in frontmatter", file=sys.stderr)
         return 1
 
-    new_content = new_doc.render()
+    new_content = _render_document(new_doc, file_path)
+    if new_content is None:
+        return 2
 
     # --- Atomic write with TOCTOU mitigation (WI-020, M-21) ---
     # Re-verify path containment immediately before write (WI-020, M-21,
@@ -696,13 +752,15 @@ def ast_reinject(file_path: str, root: str | None = None, quiet: bool = False) -
             for this invocation (C6).
 
     Returns:
-        0 on success, 2 if the file cannot be read.
+        0 on success, 2 if the file cannot be read or parsed.
     """
     source, exit_code = _read_file(file_path, root, quiet)
     if source is None:
         return exit_code
 
-    doc = JerryDocument.parse(source)
+    doc = _parse_document(source, file_path)
+    if doc is None:
+        return 2
     directives = extract_reinject_directives(doc)
     output = [
         {
@@ -737,7 +795,7 @@ def ast_detect(file_path: str, root: str | None = None, quiet: bool = False) -> 
             for this invocation (C6).
 
     Returns:
-        0 on success, 2 if the file cannot be read.
+        0 on success, 2 if the file cannot be read or parsed.
     """
     from src.domain.markdown_ast.document_type import DocumentTypeDetector
 
@@ -779,7 +837,7 @@ def ast_sections(file_path: str, root: str | None = None, quiet: bool = False) -
             for this invocation (C6).
 
     Returns:
-        0 on success, 2 if the file cannot be read.
+        0 on success, 2 if the file cannot be read or parsed.
     """
     from src.domain.markdown_ast.input_bounds import InputBounds
     from src.domain.markdown_ast.xml_section import XmlSectionParser
@@ -788,7 +846,9 @@ def ast_sections(file_path: str, root: str | None = None, quiet: bool = False) -
     if source is None:
         return exit_code
 
-    doc = JerryDocument.parse(source)
+    doc = _parse_document(source, file_path)
+    if doc is None:
+        return 2
     result = XmlSectionParser.extract(doc, InputBounds.DEFAULT)
 
     sections_output = [
@@ -825,7 +885,7 @@ def ast_metadata(file_path: str, root: str | None = None, quiet: bool = False) -
             for this invocation (C6).
 
     Returns:
-        0 on success, 2 if the file cannot be read.
+        0 on success, 2 if the file cannot be read or parsed.
     """
     from src.domain.markdown_ast.html_comment import HtmlCommentMetadata
     from src.domain.markdown_ast.input_bounds import InputBounds
@@ -834,7 +894,9 @@ def ast_metadata(file_path: str, root: str | None = None, quiet: bool = False) -
     if source is None:
         return exit_code
 
-    doc = JerryDocument.parse(source)
+    doc = _parse_document(source, file_path)
+    if doc is None:
+        return 2
     result = HtmlCommentMetadata.extract(doc, InputBounds.DEFAULT)
 
     blocks_output = [
